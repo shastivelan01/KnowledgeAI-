@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KnowledgeHub AI</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2330; --muted:#667085; --accent:#2f5bea; --line:#e4e7ec; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --text:#e8ebf1; --muted:#98a2b3; --accent:#6c8cff; --line:#2a3140; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  .app { display:grid; grid-template-columns:300px 1fr; height:100vh; }
+  @media (max-width:760px) { .app { grid-template-columns:1fr; height:auto; } }
+  aside { background:var(--card); border-right:1px solid var(--line); padding:20px; overflow:auto; }
+  h1 { font-size:20px; margin:0 0 4px; } .sub { color:var(--muted); font-size:13px; margin-bottom:20px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 14px; cursor:pointer; font-size:14px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:16px; text-align:center; color:var(--muted); font-size:14px; margin-bottom:10px; }
+  .drop.over { border-color:var(--accent); }
+  .doc { display:flex; justify-content:space-between; align-items:center; font-size:13px; padding:8px 0; border-bottom:1px solid var(--line); gap:8px; }
+  .doc span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .doc button { background:none; color:var(--muted); padding:2px 6px; }
+  main { display:flex; flex-direction:column; height:100vh; }
+  #chat { flex:1; overflow:auto; padding:24px; display:flex; flex-direction:column; gap:14px; }
+  .msg { max-width:720px; padding:12px 16px; border-radius:12px; line-height:1.5; white-space:pre-wrap; background:var(--card); border:1px solid var(--line); }
+  .msg.user { align-self:flex-end; background:var(--accent); color:#fff; border:0; }
+  .src { margin-top:10px; font-size:12px; color:var(--muted); white-space:normal; }
+  .src div { margin-top:4px; }
+  form { display:flex; gap:10px; padding:16px 24px; border-top:1px solid var(--line); background:var(--card); }
+  input[type=text] { flex:1; padding:11px 14px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); font-size:15px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>KnowledgeHub AI</h1>
+    <div class="sub">Chat with your documents</div>
+    <div class="drop" id="drop">Drop PDFs here or<br><button onclick="picker.click()" style="margin-top:8px">Choose files</button></div>
+    <input type="file" id="picker" accept=".pdf" multiple hidden>
+    <div id="status" class="sub"></div>
+    <div id="docs"></div>
+  </aside>
+  <main>
+    <div id="chat"><div class="msg">Upload your PDFs on the left, then ask a question. Example: "What is the work-from-home policy?"</div></div>
+    <form id="form">
+      <input type="text" id="q" placeholder="Ask about your documents..." autocomplete="off">
+      <button id="send">Ask</button>
+    </form>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const chat = $("chat"), statusEl = $("status");
+
+function addMsg(text, cls = "") {
+  const d = document.createElement("div");
+  d.className = "msg " + cls; d.textContent = text;
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+async function loadDocs() {
+  const docs = await (await fetch("/api/documents")).json();
+  $("docs").innerHTML = "";
+  docs.forEach(d => {
+    const row = document.createElement("div"); row.className = "doc";
+    const name = document.createElement("span"); name.textContent = `${d.name} (${d.chunks})`;
+    const del = document.createElement("button"); del.textContent = "✕"; del.title = "Remove";
+    del.onclick = async () => { await fetch("/api/documents/" + encodeURIComponent(d.name), { method: "DELETE" }); loadDocs(); };
+    row.append(name, del); $("docs").appendChild(row);
+  });
+}
+
+async function upload(files) {
+  if (!files.length) return;
+  const fd = new FormData();
+  [...files].forEach(f => fd.append("files", f));
+  statusEl.textContent = "Reading and indexing... this can take a minute.";
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: fd });
+    if (!res.ok) throw new Error(await res.text());
+    statusEl.textContent = "Done.";
+  } catch (e) { statusEl.textContent = "Upload failed: " + e.message; }
+  loadDocs();
+}
+
+picker.onchange = () => upload(picker.files);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); };
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const question = $("q").value.trim(); if (!question) return;
+  $("q").value = ""; $("send").disabled = true;
+  addMsg(question, "user");
+  const thinking = addMsg("Searching documents...");
+  try {
+    const res = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Request failed");
+    thinking.textContent = data.answer;
+    const src = document.createElement("div"); src.className = "src";
+    const title = document.createElement("strong"); title.textContent = "Sources"; src.appendChild(title);
+    data.sources.forEach(s => {
+      const line = document.createElement("div");
+      line.textContent = `[${s.n}] ${s.source}, page ${s.page}: "${s.snippet.slice(0, 120)}..."`;
+      src.appendChild(line);
+    });
+    thinking.appendChild(src);
+  } catch (err) { thinking.textContent = "Error: " + err.message; }
+  $("send").disabled = false; chat.scrollTop = chat.scrollHeight;
+};
+
+loadDocs();
+</script>
+</body>
+</html>
